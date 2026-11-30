@@ -7,6 +7,7 @@
 //   3b. En un borrador enlazado y ya enviado, fotos fijas de métricas a las 48 h y a los 7 días (metricas.js).
 //   4. El calendario del cerebro (rutas.calendario) se reescribe entre las marcas <!-- panel:inicio --> y <!-- panel:fin -->.
 // Solo lee Buffer: nunca crea, edita ni programa nada allí (reglas 1 y 2). Solo escribe un archivo si cambia.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { ROOT } from "./repo.js";
@@ -174,6 +175,20 @@ function calendario(docs, b) {
   return false;
 }
 
+// Ids de Buffer citados en los borradores de las ramas remotas. Si git falla, conjunto vacío: se importa como antes.
+function idsEnOtrasRamas() {
+  try {
+    const git = (...a) => execFileSync("git", ["-C", ROOT, ...a], { encoding: "utf8", timeout: 15000, maxBuffer: 32 * 1024 * 1024 });
+    const refs = git("for-each-ref", "--format=%(refname)", "refs/remotes/").split("\n").filter((r) => r && !r.endsWith("/HEAD"));
+    if (!refs.length) return new Set();
+    // ERE sin \b (git grep -E no lo admite): el borde va en la propia expresión y idsDe lo recorta.
+    const out = git("grep", "-h", "-o", "-E", "(^|[^0-9A-Za-z])[0-9a-f]{24}([^0-9A-Za-z]|$)", ...refs, "--", rutas.borradores);
+    return new Set(idsDe(out));
+  } catch {
+    return new Set();
+  }
+}
+
 // ---- Entrada ----
 export function reconciliar(b) {
   const r = { enlazados: 0, actualizados: [], creados: [], devueltos: [], metricas: [], calendario: false, avisos: [] };
@@ -219,8 +234,10 @@ export function reconciliar(b) {
     }
     if (d.guardar()) r.actualizados.push(d.f);
   }
-  // 4. Importar lo que sigue sin borrador.
-  const sueltos = b.posts.filter((x) => !usados.has(x.id) && madrid(x.dueAt || x.sentAt || x.creado).dia >= IMPORTAR_DESDE);
+  // 4. Importar lo que sigue sin borrador. Un post citado en un borrador de otra rama (una PR aún sin
+  // fusionar) ya tiene borrador: importarlo lo duplicaría (30-nov-2026: 9 duplicados de la PR #61).
+  const enRamas = idsEnOtrasRamas();
+  const sueltos = b.posts.filter((x) => !usados.has(x.id) && !enRamas.has(x.id) && madrid(x.dueAt || x.sentAt || x.creado).dia >= IMPORTAR_DESDE);
   for (const g of agrupar(sueltos)) {
     try { r.creados.push(crearBorrador(g, hoy)); } catch (e) { r.avisos.push(`No se pudo importar ${g.map((x) => x.id).join(", ")}: ${e.message}`); }
   }
